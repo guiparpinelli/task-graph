@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { HerdrLiveAgent, Task } from './types';
 import {
   buildHerdrGraphTasks,
+  composeLiveGraphTasks,
   selectDependencyChainTasks,
   selectLiveExecutionTasks,
 } from './liveGraph';
@@ -131,5 +132,87 @@ describe('liveGraph selectors', () => {
       'herdr-ws:w3',
       'herdr:w3:pK',
     ]);
+  });
+
+  it('composeLiveGraphTasks attaches in-progress/needs-me issues under matching herdr workspace and rolls up status', () => {
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: '1',
+        agent: 'agy',
+        status: 'idle',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+    ];
+
+    const composed = composeLiveGraphTasks(agents, sampleTasks, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.get('web-app-326')?.parentId).toBe('herdr-ws:w3');
+    expect(byId.get('web-app-329')?.parentId).toBe('herdr-ws:w3');
+    // Pipeline stages stay attached to their own parent issue
+    expect(byId.get('web-app-326.plan')?.parentId).toBe('web-app-326');
+    expect(byId.get('web-app-326.implement')?.parentId).toBe('web-app-326');
+    // Idle herdr workspace rolls up to needs-me because web-app-329 is needs-me
+    expect(byId.get('herdr-ws:w3')?.status).toBe('needs-me');
+    // No duplicate head-web-app container when herdr-ws:w3 already represents web-app
+    expect(byId.has('head-web-app')).toBe(false);
+  });
+
+  it('composeLiveGraphTasks falls back to project head container when no matching herdr workspace is visible', () => {
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: '1',
+        agent: 'agy',
+        status: 'idle',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+    ];
+
+    // showIdleHerdr=false hides the idle herdr workspace; active issues still group under head-web-app
+    const composed = composeLiveGraphTasks(agents, sampleTasks, false);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.has('herdr-ws:w3')).toBe(false);
+    expect(byId.get('head-web-app')?.kind).toBe('head');
+    expect(byId.get('head-web-app')?.status).toBe('needs-me');
+    expect(byId.get('web-app-326')?.parentId).toBe('head-web-app');
+    expect(byId.get('web-app-329')?.parentId).toBe('head-web-app');
+    expect(byId.get('web-app-326.implement')?.parentId).toBe('web-app-326');
+  });
+
+  it('composeLiveGraphTasks synthesizes a project head when tasks have no head node and herdr is empty', () => {
+    const activeOnly: Task[] = [
+      {
+        id: 'api-svc-12',
+        title: '#12 Fix timeout',
+        description: '',
+        status: 'in-progress',
+        parentId: null,
+        dependsOn: [],
+        project: 'api-svc',
+      },
+    ];
+
+    const composed = composeLiveGraphTasks([], activeOnly, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.get('head-api-svc')).toMatchObject({
+      kind: 'head',
+      title: 'api-svc',
+      project: 'api-svc',
+      status: 'in-progress',
+      parentId: null,
+    });
+    expect(byId.get('api-svc-12')?.parentId).toBe('head-api-svc');
   });
 });

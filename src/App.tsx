@@ -29,10 +29,9 @@ import { TaskNode } from './components/TaskNode';
 import { TopNav, type WorkspaceTab } from './components/TopNav';
 import { buildGraphLayout, enrichTasksWithMetrics } from './domain/graph';
 import {
-  buildHerdrGraphTasks,
+  composeLiveGraphTasks,
   selectDependencyChainTasks,
   selectInboxBuckets,
-  selectLiveExecutionTasks,
 } from './domain/liveGraph';
 import type { ActiveWorktree, AgentRunInfo, HerdrLiveAgent, Task, TaskStatus } from './domain/types';
 
@@ -139,14 +138,9 @@ function MissionControl() {
     [herdrAgents],
   );
 
-  const liveHerdrTasks = useMemo(
-    () => buildHerdrGraphTasks(herdrAgents, showIdleHerdr),
-    [herdrAgents, showIdleHerdr],
-  );
-  const livePipelineTasks = useMemo(() => selectLiveExecutionTasks(tasks), [tasks]);
   const liveTasks = useMemo(
-    () => [...liveHerdrTasks, ...livePipelineTasks],
-    [liveHerdrTasks, livePipelineTasks],
+    () => composeLiveGraphTasks(herdrAgents, tasks, showIdleHerdr),
+    [herdrAgents, tasks, showIdleHerdr],
   );
 
   const chainTasks = useMemo(() => selectDependencyChainTasks(tasks), [tasks]);

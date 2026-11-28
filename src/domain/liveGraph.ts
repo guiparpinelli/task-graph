@@ -112,6 +112,97 @@ export function selectLiveExecutionTasks(tasks: Task[]): Task[] {
     .map((t) => (t.parentId && !includedIds.has(t.parentId) ? { ...t, parentId: null } : t));
 }
 
+function normalizeProjectKey(value?: string): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+const HEAD_STATUS_PRIORITY: Record<TaskStatus, number> = {
+  'needs-me': 3,
+  'in-progress': 2,
+  ready: 1,
+  waiting: 0,
+  done: -1,
+  rejected: -2,
+};
+
+function mergeHeadStatus(current: TaskStatus, incoming: TaskStatus): TaskStatus {
+  return HEAD_STATUS_PRIORITY[incoming] > HEAD_STATUS_PRIORITY[current] ? incoming : current;
+}
+
+/**
+ * Composes live herdr workspace/agent nodes with active GitHub Issue execution tasks.
+ * Active top-level tasks attach as children under their matching herdr workspace node
+ * (or a project head container when no matching herdr workspace is visible) so they
+ * never float as disconnected roots.
+ */
+export function composeLiveGraphTasks(
+  herdrAgents: HerdrLiveAgent[],
+  tasks: Task[],
+  showIdleHerdr: boolean,
+): Task[] {
+  const herdrNodes = buildHerdrGraphTasks(herdrAgents, showIdleHerdr).map((node) => ({ ...node }));
+  const liveExecution = selectLiveExecutionTasks(tasks);
+  if (liveExecution.length === 0) return herdrNodes;
+
+  const herdrHeadByProject = new Map<string, Task>();
+  for (const node of herdrNodes) {
+    if (node.kind === 'head') {
+      const key = normalizeProjectKey(node.project || node.title);
+      if (key && !herdrHeadByProject.has(key)) {
+        herdrHeadByProject.set(key, node);
+      }
+    }
+  }
+
+  const existingHeadByProject = new Map<string, Task>();
+  for (const task of tasks) {
+    if (task.kind === 'head') {
+      const key = normalizeProjectKey(task.project || task.title);
+      if (key && !existingHeadByProject.has(key)) {
+        existingHeadByProject.set(key, task);
+      }
+    }
+  }
+
+  const fallbackHeadsByProject = new Map<string, Task>();
+  const attachedExecution = liveExecution.map((task) => {
+    if (task.parentId) return task;
+    const projectKey = normalizeProjectKey(task.project);
+    if (!projectKey) return task;
+
+    const herdrHead = herdrHeadByProject.get(projectKey);
+    if (herdrHead) {
+      herdrHead.status = mergeHeadStatus(herdrHead.status, task.status);
+      return { ...task, parentId: herdrHead.id };
+    }
+
+    let fallbackHead = fallbackHeadsByProject.get(projectKey);
+    if (!fallbackHead) {
+      const existing = existingHeadByProject.get(projectKey);
+      fallbackHead = existing
+        ? { ...existing, parentId: null, status: mergeHeadStatus('waiting', task.status) }
+        : {
+            id: `head-${projectKey}`,
+            title: task.project!.trim(),
+            description: '',
+            status: mergeHeadStatus('waiting', task.status),
+            parentId: null,
+            dependsOn: [],
+            kind: 'head',
+            offQueue: true,
+            project: task.project!.trim(),
+          };
+      fallbackHeadsByProject.set(projectKey, fallbackHead);
+    } else {
+      fallbackHead.status = mergeHeadStatus(fallbackHead.status, task.status);
+    }
+
+    return { ...task, parentId: fallbackHead.id };
+  });
+
+  return [...herdrNodes, ...fallbackHeadsByProject.values(), ...attachedExecution];
+}
+
 /**
  * Returns ONLY issues participating in a real dependency edge (`dependsOn` or blocking another issue).
  * Flat unlinked backlog issues do NOT belong in a graph.
