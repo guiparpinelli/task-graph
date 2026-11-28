@@ -1,0 +1,16 @@
+{
+  "repos": [
+    {
+      "id": "web-app",
+      "repo": "acme/web-app",
+      "title": "Acme Web App",
+      "localPath": "/path/to/workspace/web-app"
+    },
+    {
+      "id": "api",
+      "repo": "acme/api",
+      "title": "Acme API",
+      "localPath": "/path/to/workspace/api"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.telemetry/
+repos.json
+tasks.json
+tasks.json.lock
+.DS_Store
