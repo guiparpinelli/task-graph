@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActiveWorktree } from '../src/domain/types.ts';
 import {
   classifyStaleWorktrees,
+  parseActiveIssueRefs,
   parseHerdrReadOutput,
   parseHerdrSnapshot,
   parseModelFromTerminalFooter,
@@ -144,5 +145,33 @@ describe('herdrScanner', () => {
 
     expect(parseModelFromTerminalFooter('grok-4.7 · high   ~/workspace')).toBe('grok-4-7-high');
     expect(parseModelFromTerminalFooter('plain shell prompt $')).toBeUndefined();
+  });
+
+  it('extracts active issue numbers and task ids bottom-up from visible terminal output and cwd', () => {
+    const screen = [
+      '  #326 done: PR #361 merged on main.',
+      '  Preparing worktree ui-330-delete-safety for #330 (web-app-330).',
+      '  ● Agent(browser-qa: Browser QA for #330) · Gemini 4 Neon · 5s',
+      '  ● [23:32:29] cd /workspace/web-app/ui-330-delete-safety && npm test',
+      '  ● Agent(pr-reviewer: PR Reviewer for #330) · Gemini 4 Neon · 43s',
+    ].join('\n');
+
+    const refs = parseActiveIssueRefs(screen, {
+      cwd: '/workspace/web-app',
+      tabLabel: 'loop',
+      workspaceLabel: 'web-app',
+    });
+
+    // Bottom-most active issue (#330) comes first; PR #361 is ignored
+    expect(refs.issueNumbers).toEqual([330, 326]);
+    expect(refs.taskIds).toEqual(['web-app-330']);
+
+    // Falls back cleanly to worktree cwd slug even if screen scrolled past issue refs
+    const cwdOnly = parseActiveIssueRefs('Running vitest...\nAll green', {
+      cwd: '/workspace/web-app/fix-412-timeout',
+      tabLabel: 'loop',
+      workspaceLabel: 'web-app',
+    });
+    expect(cwdOnly.issueNumbers).toEqual([412]);
   });
 });

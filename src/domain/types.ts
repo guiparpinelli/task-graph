@@ -132,4 +132,6 @@ export interface HerdrLiveAgent {
   status: HerdrAgentStatus;
   cwd: string;
   focused: boolean;
+  activeIssueNumbers?: number[];
+  activeTaskIds?: string[];
 }

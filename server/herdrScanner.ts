@@ -142,6 +142,65 @@ export function parseHerdrReadOutput(raw: string): string {
 const MODEL_FOOTER_RE =
   /\b((?:Claude[\s-](?:Opus|Sonnet|Fable|Haiku|\d)(?:[\s-][A-Za-z0-9.]+){0,2})|(?:(?:Gemini|Grok|GPT|Opus|Sonnet|Fable|Haiku|o[134])(?:[\s-][A-Za-z0-9.]+){0,3}))(?:\s*[·•]\s*(low|medium|high|xhigh|max))?/i;
 
+const HASH_ISSUE_RE = /(?:\b(?:PR|pull)\s+|(?:^|[^\w/]))#(\d{1,5})\b/gi;
+const SLUG_ISSUE_RE =
+  /(?:^|[/\s_-])(?:ui|fix|feat|chore|refactor|docs|issue|gh)[/-](\d{1,5})(?:[-/_\s.,):]|$)/gi;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseActiveIssueRefs(
+  output: string,
+  context?: { cwd?: string; tabLabel?: string; workspaceLabel?: string },
+): { issueNumbers: number[]; taskIds: string[] } {
+  const issueNumbers = new Set<number>();
+  const taskIds = new Set<string>();
+  const wsLabel = context?.workspaceLabel?.trim();
+  const taskIdRe = wsLabel ? new RegExp(`\\b(${escapeRegExp(wsLabel)}-(\\d{1,5}))\\b`, 'gi') : null;
+
+  const scanText = (text: string) => {
+    if (!text) return;
+    if (taskIdRe) {
+      taskIdRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = taskIdRe.exec(text)) !== null) {
+        taskIds.add(m[1].toLowerCase());
+        const num = Number(m[2]);
+        if (Number.isInteger(num) && num > 0) issueNumbers.add(num);
+      }
+    }
+
+    HASH_ISSUE_RE.lastIndex = 0;
+    let hashMatch: RegExpExecArray | null;
+    while ((hashMatch = HASH_ISSUE_RE.exec(text)) !== null) {
+      if (/^\s*(?:pr|pull)\b/i.test(hashMatch[0])) continue;
+      const num = Number(hashMatch[1]);
+      if (Number.isInteger(num) && num > 0) issueNumbers.add(num);
+    }
+
+    SLUG_ISSUE_RE.lastIndex = 0;
+    let slugMatch: RegExpExecArray | null;
+    while ((slugMatch = SLUG_ISSUE_RE.exec(text)) !== null) {
+      const num = Number(slugMatch[1]);
+      if (Number.isInteger(num) && num > 0) issueNumbers.add(num);
+    }
+  };
+
+  // Scan bottom-up so the active status strip and recent lines take precedence over older completed issues.
+  const lines = output.replace(/\r\n/g, '\n').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    scanText(lines[i]);
+  }
+  if (context?.tabLabel) scanText(context.tabLabel);
+  if (context?.cwd) scanText(context.cwd);
+
+  return {
+    issueNumbers: [...issueNumbers],
+    taskIds: [...taskIds],
+  };
+}
+
 export function parseModelFromTerminalFooter(output: string): string | undefined {
   const lines = output
     .replace(/\r\n/g, '\n')
@@ -181,15 +240,35 @@ export async function fetchHerdrLiveAgents(): Promise<{
     const enriched = await Promise.all(
       parsed.map(async (ag) => {
         try {
-          const { stdout: footerOut } = await execFileAsync(
+          const { stdout: screenOut } = await execFileAsync(
             bin,
-            ['agent', 'read', ag.paneId, '--source', 'visible', '--lines', '6', '--format', 'text'],
+            ['agent', 'read', ag.paneId, '--source', 'visible', '--lines', '30', '--format', 'text'],
             { timeout: 1500, maxBuffer: 256 * 1024 },
           );
-          const model = parseModelFromTerminalFooter(parseHerdrReadOutput(footerOut));
-          return model ? { ...ag, model } : ag;
+          const screenText = parseHerdrReadOutput(screenOut);
+          const model = parseModelFromTerminalFooter(screenText);
+          const refs = parseActiveIssueRefs(screenText, {
+            cwd: ag.cwd,
+            tabLabel: ag.tabLabel,
+            workspaceLabel: ag.workspaceLabel,
+          });
+          return {
+            ...ag,
+            ...(model ? { model } : {}),
+            ...(refs.issueNumbers.length > 0 ? { activeIssueNumbers: refs.issueNumbers } : {}),
+            ...(refs.taskIds.length > 0 ? { activeTaskIds: refs.taskIds } : {}),
+          };
         } catch {
-          return ag;
+          const refs = parseActiveIssueRefs('', {
+            cwd: ag.cwd,
+            tabLabel: ag.tabLabel,
+            workspaceLabel: ag.workspaceLabel,
+          });
+          return {
+            ...ag,
+            ...(refs.issueNumbers.length > 0 ? { activeIssueNumbers: refs.issueNumbers } : {}),
+            ...(refs.taskIds.length > 0 ? { activeTaskIds: refs.taskIds } : {}),
+          };
         }
       }),
     );
