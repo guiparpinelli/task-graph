@@ -56,6 +56,31 @@ export async function fetchWorktrees(
   };
 }
 
+export async function removeStaleWorktree(payload: {
+  project: string;
+  path: string;
+  force?: boolean;
+}): Promise<{
+  removed: { path: string; branch: string };
+  worktrees: ActiveWorktree[];
+  staleWorktrees: ActiveWorktree[];
+}> {
+  const response = await fetch('/api/worktrees/remove', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const err = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ?? `Failed to remove worktree (${response.status})`);
+  }
+  return (await response.json()) as {
+    removed: { path: string; branch: string };
+    worktrees: ActiveWorktree[];
+    staleWorktrees: ActiveWorktree[];
+  };
+}
+
 export async function fetchHerdrAgents(
   signal?: AbortSignal,
 ): Promise<{ available: boolean; agents: HerdrLiveAgent[] }> {
