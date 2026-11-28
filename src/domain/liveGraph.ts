@@ -129,17 +129,67 @@ function mergeHeadStatus(current: TaskStatus, incoming: TaskStatus): TaskStatus 
   return HEAD_STATUS_PRIORITY[incoming] > HEAD_STATUS_PRIORITY[current] ? incoming : current;
 }
 
+function extractIssueNumber(task: Task): number | undefined {
+  if (typeof task.issueNumber === 'number' && Number.isInteger(task.issueNumber)) {
+    return task.issueNumber;
+  }
+  const match = task.id.match(/-(\d+)$/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function isWorkingOrBlocked(agent: HerdrLiveAgent): boolean {
+  return agent.status === 'working' || agent.status === 'blocked';
+}
+
+function findMatchingHerdrPane(wsAgents: HerdrLiveAgent[], task: Task): HerdrLiveAgent | undefined {
+  if (wsAgents.length === 0) return undefined;
+
+  const taskIdLower = task.id.toLowerCase();
+  const issueNumber = extractIssueNumber(task);
+  const explicitMatches: Array<{ agent: HerdrLiveAgent; isActive: boolean; rank: number }> = [];
+
+  for (const agent of wsAgents) {
+    const taskIdx = agent.activeTaskIds?.findIndex((id) => id.toLowerCase() === taskIdLower) ?? -1;
+    const issueIdx =
+      issueNumber !== undefined ? (agent.activeIssueNumbers?.indexOf(issueNumber) ?? -1) : -1;
+    if (taskIdx >= 0 || issueIdx >= 0) {
+      const rank =
+        taskIdx >= 0 && issueIdx >= 0 ? Math.min(taskIdx, issueIdx) : Math.max(taskIdx, issueIdx);
+      explicitMatches.push({ agent, isActive: isWorkingOrBlocked(agent), rank });
+    }
+  }
+
+  if (explicitMatches.length > 0) {
+    explicitMatches.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+      return a.rank - b.rank;
+    });
+    return explicitMatches[0].agent;
+  }
+
+  // Fallback when screen scrolled past issue refs: if only one active pane exists in this workspace, attach to it.
+  const activePanes = wsAgents.filter(isWorkingOrBlocked);
+  if (activePanes.length === 1) {
+    return activePanes[0];
+  }
+
+  return undefined;
+}
+
 /**
  * Composes live herdr workspace/agent nodes with active GitHub Issue execution tasks.
- * Active top-level tasks attach as children under their matching herdr workspace node
- * (or a project head container when no matching herdr workspace is visible) so they
- * never float as disconnected roots.
+ * Active top-level tasks attach as children under their matching herdr agent pane
+ * (or workspace node / project head container when no specific pane matches) so they
+ * reflect real ownership and never float as disconnected roots.
  */
 export function composeLiveGraphTasks(
   herdrAgents: HerdrLiveAgent[],
   tasks: Task[],
   showIdleHerdr: boolean,
 ): Task[] {
+  const visibleHerdrAgents = showIdleHerdr
+    ? herdrAgents
+    : herdrAgents.filter((a) => a.status === 'working' || a.status === 'blocked');
   const herdrNodes = buildHerdrGraphTasks(herdrAgents, showIdleHerdr).map((node) => ({ ...node }));
   const liveExecution = selectLiveExecutionTasks(tasks);
   if (liveExecution.length === 0) return herdrNodes;
@@ -152,6 +202,15 @@ export function composeLiveGraphTasks(
         herdrHeadByProject.set(key, node);
       }
     }
+  }
+
+  const herdrAgentsByProject = new Map<string, HerdrLiveAgent[]>();
+  for (const agent of visibleHerdrAgents) {
+    const key = normalizeProjectKey(agent.workspaceLabel);
+    if (!key) continue;
+    const list = herdrAgentsByProject.get(key) ?? [];
+    list.push(agent);
+    herdrAgentsByProject.set(key, list);
   }
 
   const existingHeadByProject = new Map<string, Task>();
@@ -173,7 +232,8 @@ export function composeLiveGraphTasks(
     const herdrHead = herdrHeadByProject.get(projectKey);
     if (herdrHead) {
       herdrHead.status = mergeHeadStatus(herdrHead.status, task.status);
-      return { ...task, parentId: herdrHead.id };
+      const matchedPane = findMatchingHerdrPane(herdrAgentsByProject.get(projectKey) ?? [], task);
+      return { ...task, parentId: matchedPane ? `herdr:${matchedPane.paneId}` : herdrHead.id };
     }
 
     let fallbackHead = fallbackHeadsByProject.get(projectKey);

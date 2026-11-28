@@ -215,4 +215,114 @@ describe('liveGraph selectors', () => {
     });
     expect(byId.get('api-svc-12')?.parentId).toBe('head-api-svc');
   });
+
+  it('composeLiveGraphTasks attaches active issues as children of the matching herdr loop pane', () => {
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: 'loop',
+        agent: 'agy',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+        activeIssueNumbers: [326],
+        activeTaskIds: ['web-app-326'],
+      },
+      {
+        paneId: 'w3:pM',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tM',
+        tabLabel: '2',
+        agent: 'agy',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+        activeIssueNumbers: [329],
+      },
+    ];
+
+    const tasksWithIssueNumbers: Task[] = sampleTasks.map((t) =>
+      t.id === 'web-app-326'
+        ? { ...t, issueNumber: 326 }
+        : t.id === 'web-app-329'
+          ? { ...t, issueNumber: 329 }
+          : t,
+    );
+
+    const composed = composeLiveGraphTasks(agents, tasksWithIssueNumbers, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.get('web-app-326')?.parentId).toBe('herdr:w3:pK');
+    expect(byId.get('web-app-329')?.parentId).toBe('herdr:w3:pM');
+    expect(byId.get('web-app-326.implement')?.parentId).toBe('web-app-326');
+  });
+
+  it('composeLiveGraphTasks falls back to the single working pane in a workspace when screen scrolled past issue refs', () => {
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: 'loop',
+        agent: 'agy',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+      {
+        paneId: 'w3:pM',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tM',
+        tabLabel: '2',
+        agent: 'agy',
+        status: 'idle',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+    ];
+
+    const composed = composeLiveGraphTasks(agents, sampleTasks, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.get('web-app-326')?.parentId).toBe('herdr:w3:pK');
+    expect(byId.get('web-app-329')?.parentId).toBe('herdr:w3:pK');
+  });
+
+  it('composeLiveGraphTasks keeps issue under workspace head when multiple working panes are ambiguous', () => {
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: 'loop',
+        agent: 'agy',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+      {
+        paneId: 'w3:pM',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tM',
+        tabLabel: '2',
+        agent: 'agy',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+      },
+    ];
+
+    const composed = composeLiveGraphTasks(agents, sampleTasks, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    expect(byId.get('web-app-326')?.parentId).toBe('herdr-ws:w3');
+  });
 });
