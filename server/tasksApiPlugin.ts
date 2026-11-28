@@ -26,7 +26,7 @@ import {
   promptHerdrAgent,
   readHerdrAgentOutput,
 } from './herdrScanner.ts';
-import { scanActiveWorktrees } from './worktreeScanner.ts';
+import { removeStaleWorktree, scanActiveWorktrees } from './worktreeScanner.ts';
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -243,6 +243,32 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
             ]);
             const staleWorktrees = classifyStaleWorktrees(worktrees, herdr.agents);
             sendJson(res, 200, { worktrees, staleWorktrees });
+          } catch (err) {
+            sendError(res, err);
+          }
+          return;
+        }
+
+        if (url === '/api/worktrees/remove' && req.method === 'POST') {
+          try {
+            assertLocalMutationHeaders(req, true);
+            const body = await readJsonObjectBody(req);
+            const project = typeof body.project === 'string' ? body.project.trim() : '';
+            const wtPath = typeof body.path === 'string' ? body.path.trim() : '';
+            const force = typeof body.force === 'boolean' ? body.force : false;
+            if (!project || !wtPath) {
+              throw new ValidationError('project and path are required');
+            }
+            const removed = await removeStaleWorktree(
+              { project, path: wtPath, force },
+              reposConfigPath,
+            );
+            const [worktrees, herdr] = await Promise.all([
+              scanActiveWorktrees(reposConfigPath),
+              fetchHerdrLiveAgents(),
+            ]);
+            const staleWorktrees = classifyStaleWorktrees(worktrees, herdr.agents);
+            sendJson(res, 200, { removed, worktrees, staleWorktrees });
           } catch (err) {
             sendError(res, err);
           }

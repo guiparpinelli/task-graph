@@ -17,6 +17,7 @@ import {
   fetchWorktrees,
   patchTaskStatus,
   publishReleases,
+  removeStaleWorktree,
   sendAgentMessage,
   syncGitHub,
   type ReleasesSummaryResponse,
@@ -345,6 +346,19 @@ function MissionControl() {
                 await publishReleases([relId]);
                 const updated = await fetchReleasesSummary();
                 setReleases(updated);
+              }}
+              onRemoveWorktree={async (wt, force) => {
+                try {
+                  const res = await removeStaleWorktree({
+                    project: wt.project,
+                    path: wt.path,
+                    force,
+                  });
+                  setStaleWorktrees(res.staleWorktrees);
+                  setError(null);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Erro ao limpar worktree');
+                }
               }}
             />
 

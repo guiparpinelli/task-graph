@@ -6,6 +6,7 @@ import {
   Rocket,
   ShieldCheck,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { useState } from 'react';
 import { focusHerdrAgent } from '../api/tasksClient';
@@ -21,6 +22,7 @@ interface InboxViewProps {
   onSelectTask: (taskId: string) => void;
   onStartAgent: (taskId: string) => Promise<void>;
   onPublishRelease: (releaseId: string) => Promise<void>;
+  onRemoveWorktree: (wt: ActiveWorktree, force: boolean) => Promise<void>;
 }
 
 export function InboxView({
@@ -33,10 +35,12 @@ export function InboxView({
   onSelectTask,
   onStartAgent,
   onPublishRelease,
+  onRemoveWorktree,
 }: InboxViewProps) {
   const [showAllNext, setShowAllNext] = useState(false);
   const [showStale, setShowStale] = useState(false);
   const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
+  const [confirmWorktreePath, setConfirmWorktreePath] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const visibleNext = showAllNext ? topNext : topNext.slice(0, 6);
@@ -281,19 +285,64 @@ export function InboxView({
 
             {showStale && (
               <ul className="inbox-list">
-                {staleWorktrees.map((wt) => (
-                  <li key={wt.path} className="inbox-row">
-                    <div className="inbox-row__main">
-                      <div className="inbox-row__title">
-                        <span className="meta-chip">{wt.project}</span> <code>{wt.branch}</code>
+                {staleWorktrees.map((wt) => {
+                  const isConfirming = confirmWorktreePath === wt.path;
+                  const isBusy = busyId === wt.path;
+                  const isDirty = wt.dirtyCount > 0;
+                  return (
+                    <li key={wt.path} className="inbox-row">
+                      <div className="inbox-row__main">
+                        <div className="inbox-row__title">
+                          <span className="meta-chip">{wt.project}</span> <code>{wt.branch}</code>
+                        </div>
+                        <div className="inbox-row__sub">
+                          {wt.lastCommit || wt.head} ·{' '}
+                          {isDirty ? `${wt.dirtyCount} dirty` : 'clean'} · {wt.path}
+                        </div>
                       </div>
-                      <div className="inbox-row__sub">
-                        {wt.lastCommit || wt.head} ·{' '}
-                        {wt.dirtyCount > 0 ? `${wt.dirtyCount} dirty` : 'clean'} · {wt.path}
+                      <div className="inbox-row__actions">
+                        {isConfirming ? (
+                          <>
+                            <button
+                              type="button"
+                              className="danger-button"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setBusyId(wt.path);
+                                try {
+                                  await onRemoveWorktree(wt, isDirty);
+                                  setConfirmWorktreePath(null);
+                                } finally {
+                                  setBusyId(null);
+                                }
+                              }}
+                            >
+                              <Trash2 size={11} />
+                              {isDirty ? `Forçar (${wt.dirtyCount} dirty)` : 'Confirmar'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-button"
+                              disabled={isBusy}
+                              onClick={() => setConfirmWorktreePath(null)}
+                            >
+                              Cancelar
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmWorktreePath(wt.path)}
+                          >
+                            <Trash2 size={11} /> Limpar
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
