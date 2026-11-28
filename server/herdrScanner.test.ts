@@ -5,6 +5,7 @@ import {
   parseActiveIssueRefs,
   parseHerdrReadOutput,
   parseHerdrSnapshot,
+  parseLiveSubagentsFromTerminal,
   parseModelFromTerminalFooter,
 } from './herdrScanner.ts';
 
@@ -173,5 +174,42 @@ describe('herdrScanner', () => {
       workspaceLabel: 'web-app',
     });
     expect(cwdOnly.issueNumbers).toEqual([412]);
+  });
+
+  it('extracts live running subagents with model and issue reference from agy terminal strip', () => {
+    const screen = [
+      '  Implementation done. Dispatched reviewers.',
+      '────────────────────────────────────────────────────────────────────────',
+      '  ● Agent(browser-qa: Browser QA for #330) · Gemini 4 Neon  Examining navigation state... · 5s',
+      '  ● [23:32:29] cd /workspace/web-app/ui-330 && npm run dev running',
+      '  ● Agent(pr-reviewer: PR Reviewer for #330) · Gemini 4 Neon  Generating · 43s',
+      '  ● Agent(research) · Opus 5.5 · 12s',
+      '────────────────────────────────────────────────────────────────────────',
+      '? for shortcuts   auto · Gemini 4 Neon · medium · 3 subagent(s)',
+    ].join('\n');
+
+    expect(parseLiveSubagentsFromTerminal(screen)).toEqual([
+      {
+        name: 'browser-qa',
+        role: 'Browser QA for #330',
+        model: 'gemini-4-neon',
+        activity: 'Examining navigation state...',
+        elapsed: '5s',
+        issueNumber: 330,
+      },
+      {
+        name: 'pr-reviewer',
+        role: 'PR Reviewer for #330',
+        model: 'gemini-4-neon',
+        activity: 'Generating',
+        elapsed: '43s',
+        issueNumber: 330,
+      },
+      {
+        name: 'research',
+        model: 'opus-5-5',
+        elapsed: '12s',
+      },
+    ]);
   });
 });

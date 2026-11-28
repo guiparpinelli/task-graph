@@ -1,27 +1,14 @@
-import {
-  AlertCircle,
-  ExternalLink,
-  GitBranch,
-  Play,
-  Rocket,
-  ShieldCheck,
-  Terminal,
-  Trash2,
-} from 'lucide-react';
+import { AlertCircle, ExternalLink, GitBranch, Terminal, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { focusHerdrAgent } from '../api/tasksClient';
-import type { ActiveWorktree, HerdrLiveAgent, ReleaseEntry, Task } from '../domain/types';
+import type { ActiveWorktree, HerdrLiveAgent, Task } from '../domain/types';
 
 interface InboxViewProps {
   needsMe: Task[];
   blockedHerdrAgents: HerdrLiveAgent[];
   staleWorktrees: ActiveWorktree[];
-  pendingReleases: ReleaseEntry[];
   topNext: Array<Task & { unblocksCount: number }>;
-  agyAvailable: boolean;
   onSelectTask: (taskId: string) => void;
-  onStartAgent: (taskId: string) => Promise<void>;
-  onPublishRelease: (releaseId: string) => Promise<void>;
   onRemoveWorktree: (wt: ActiveWorktree, force: boolean) => Promise<void>;
 }
 
@@ -29,17 +16,12 @@ export function InboxView({
   needsMe,
   blockedHerdrAgents,
   staleWorktrees,
-  pendingReleases,
   topNext,
-  agyAvailable,
   onSelectTask,
-  onStartAgent,
-  onPublishRelease,
   onRemoveWorktree,
 }: InboxViewProps) {
   const [showAllNext, setShowAllNext] = useState(false);
   const [showStale, setShowStale] = useState(false);
-  const [confirmReleaseId, setConfirmReleaseId] = useState<string | null>(null);
   const [confirmWorktreePath, setConfirmWorktreePath] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -91,13 +73,17 @@ export function InboxView({
                     {task.notes && <div className="inbox-row__sub">{task.notes.slice(0, 180)}</div>}
                   </div>
                   <div className="inbox-row__actions">
-                    <button
-                      type="button"
-                      className="primary-button primary-button--sm"
-                      onClick={() => onSelectTask(task.id)}
-                    >
-                      Decidir
-                    </button>
+                    {task.issueUrl && (
+                      <a
+                        href={task.issueUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ghost-button"
+                        title="Abrir Issue no GitHub"
+                      >
+                        <ExternalLink size={11} /> GitHub
+                      </a>
+                    )}
                   </div>
                 </li>
               ))}
@@ -105,96 +91,7 @@ export function InboxView({
           )}
         </section>
 
-        {/* 2. DRAFT RELEASES (HUMAN PROD GATE) */}
-        <section className="inbox-card">
-          <div className="inbox-card__head">
-            <h2>
-              <Rocket size={15} className="text-purple" aria-hidden="true" />
-              Draft Releases (prontas para prod)
-            </h2>
-            <span className="count-pill">{pendingReleases.length}</span>
-          </div>
-
-          {pendingReleases.length === 0 ? (
-            <p className="empty-copy">Nenhum Draft Release pendente no GitHub.</p>
-          ) : (
-            <ul className="inbox-list">
-              {pendingReleases.map((rel) => {
-                const isConfirming = confirmReleaseId === rel.taskId;
-                const isBusy = busyId === rel.taskId;
-                return (
-                  <li key={rel.taskId} className="inbox-row inbox-row--release">
-                    <div className="inbox-row__main">
-                      <div className="inbox-row__title">
-                        <span className="meta-chip">{rel.project}</span>{' '}
-                        <strong>{rel.tag}</strong> — {rel.title}
-                      </div>
-                      {rel.changelog ? (
-                        <div className="inbox-row__sub">
-                          <span className="risk-inline">
-                            <ShieldCheck size={11} aria-hidden="true" /> Risco: {rel.changelog.risk}
-                          </span>
-                          {rel.changelog.testStep && <> · Teste 30s: {rel.changelog.testStep}</>}
-                        </div>
-                      ) : (
-                        <div className="inbox-row__sub">Draft Release no GitHub</div>
-                      )}
-                    </div>
-                    <div className="inbox-row__actions">
-                      {rel.releaseUrl && (
-                        <a
-                          href={rel.releaseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="ghost-button"
-                        >
-                          <ExternalLink size={11} /> Ver
-                        </a>
-                      )}
-                      {isConfirming ? (
-                        <>
-                          <button
-                            type="button"
-                            className="primary-button primary-button--sm"
-                            disabled={isBusy}
-                            onClick={async () => {
-                              setBusyId(rel.taskId);
-                              try {
-                                await onPublishRelease(rel.taskId);
-                                setConfirmReleaseId(null);
-                              } finally {
-                                setBusyId(null);
-                              }
-                            }}
-                          >
-                            Confirmar prod
-                          </button>
-                          <button
-                            type="button"
-                            className="ghost-button"
-                            onClick={() => setConfirmReleaseId(null)}
-                          >
-                            Cancelar
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="primary-button primary-button--sm"
-                          onClick={() => setConfirmReleaseId(rel.taskId)}
-                        >
-                          <Rocket size={11} /> Publicar prod
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-
-        {/* 3. TOP NEXT (UNBLOCKED GITHUB ISSUES) */}
+        {/* 2. BACKLOG (UNBLOCKED GITHUB ISSUES — READ-ONLY) */}
         <section className="inbox-card">
           <div className="inbox-card__head">
             <h2>Backlog (GitHub Issues desbloqueadas)</h2>
@@ -232,23 +129,6 @@ export function InboxView({
                           <ExternalLink size={11} />
                         </a>
                       )}
-                      {agyAvailable && (
-                        <button
-                          type="button"
-                          className="ghost-button"
-                          disabled={busyId === task.id}
-                          onClick={async () => {
-                            setBusyId(task.id);
-                            try {
-                              await onStartAgent(task.id);
-                            } finally {
-                              setBusyId(null);
-                            }
-                          }}
-                        >
-                          <Play size={11} /> Rodar
-                        </button>
-                      )}
                     </div>
                   </li>
                 ))}
@@ -266,7 +146,7 @@ export function InboxView({
           )}
         </section>
 
-        {/* 4. STALE WORKTREES (UNATTENDED / CLEANUP ONLY — NEVER SHOWN AS ACTIVE) */}
+        {/* 3. STALE WORKTREES (UNATTENDED / CLEANUP ONLY — NEVER SHOWN AS ACTIVE) */}
         {staleWorktrees.length > 0 && (
           <section className="inbox-card">
             <div className="inbox-card__head">
