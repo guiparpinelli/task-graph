@@ -325,4 +325,88 @@ describe('liveGraph selectors', () => {
 
     expect(byId.get('web-app-326')?.parentId).toBe('herdr-ws:w3');
   });
+
+  it('composeLiveGraphTasks auto-attaches a referenced ready GitHub issue and live subagents under the active herdr pane (zero CLI writes)', () => {
+    const tasksOnlyReady: Task[] = [
+      {
+        id: 'head-web-app',
+        title: 'web-app',
+        description: '',
+        status: 'waiting',
+        parentId: null,
+        dependsOn: [],
+        kind: 'head',
+        offQueue: true,
+        project: 'web-app',
+      },
+      {
+        id: 'web-app-330',
+        title: '#330: Fix safety dialogs',
+        description: 'Delete confirm polish',
+        status: 'ready',
+        parentId: 'head-web-app',
+        dependsOn: [],
+        project: 'web-app',
+        issueNumber: 330,
+      },
+    ];
+
+    const agents: HerdrLiveAgent[] = [
+      {
+        paneId: 'w3:pK',
+        workspaceId: 'w3',
+        workspaceLabel: 'web-app',
+        tabId: 'w3:tK',
+        tabLabel: 'loop',
+        agent: 'agy',
+        model: 'gemini-4-neon-medium',
+        status: 'working',
+        cwd: '/workspace/web-app',
+        focused: false,
+        activeIssueNumbers: [330],
+        activeTaskIds: ['web-app-330'],
+        subagents: [
+          {
+            name: 'browser-qa',
+            role: 'Browser QA for #330',
+            model: 'gemini-4-neon',
+            activity: 'Testing mobile nav',
+            elapsed: '5s',
+            issueNumber: 330,
+          },
+          {
+            name: 'pr-reviewer',
+            role: 'PR Reviewer for #330',
+            model: 'gemini-4-neon',
+            activity: 'Generating',
+            elapsed: '43s',
+            issueNumber: 330,
+          },
+        ],
+      },
+    ];
+
+    const composed = composeLiveGraphTasks(agents, tasksOnlyReady, true);
+    const byId = new Map(composed.map((t) => [t.id, t]));
+
+    // Issue #330 is pulled in automatically even though its synced status was 'ready'
+    expect(byId.get('web-app-330')?.parentId).toBe('herdr:w3:pK');
+    expect(byId.get('web-app-330')?.status).toBe('in-progress');
+
+    // Live subagents attach as children of #330
+    const subNodes = composed.filter((t) => t.id.startsWith('herdr-sub:w3:pK:'));
+    expect(subNodes).toHaveLength(2);
+    expect(subNodes[0]).toMatchObject({
+      parentId: 'web-app-330',
+      status: 'in-progress',
+      model: 'gemini-4-neon',
+      title: 'browser-qa · Browser QA for #330',
+    });
+    expect(subNodes[1]).toMatchObject({
+      parentId: 'web-app-330',
+      status: 'in-progress',
+      model: 'gemini-4-neon',
+      title: 'pr-reviewer · PR Reviewer for #330',
+    });
+  });
 });

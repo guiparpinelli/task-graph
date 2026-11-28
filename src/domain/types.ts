@@ -13,15 +13,6 @@ export type TaskKind = 'head' | 'thread' | 'waiting';
 
 export const TASK_KINDS: readonly TaskKind[] = ['head', 'thread', 'waiting'] as const;
 
-export type ReleaseRisk = 'nenhum' | 'migration' | 'env var' | 'breaking';
-
-export const RELEASE_RISKS: readonly ReleaseRisk[] = [
-  'nenhum',
-  'migration',
-  'env var',
-  'breaking',
-] as const;
-
 export interface Task {
   id: string;
   title: string;
@@ -74,41 +65,6 @@ export interface GraphScope {
   waitingCount: number;
 }
 
-export type AgentRunState = 'running' | 'succeeded' | 'failed' | 'cancelled';
-
-export interface AgentRunInfo {
-  taskId: string;
-  state: AgentRunState;
-  conversationId?: string;
-  startedAt: string;
-  finishedAt?: string;
-  lastPrompt?: string;
-  lastReply?: string;
-  error?: string;
-}
-
-export interface ParsedChangelog {
-  tag: string;
-  title: string;
-  changes: string[];
-  risk: ReleaseRisk;
-  testStep: string;
-  rollback: string;
-  raw: string;
-}
-
-export interface ReleaseEntry {
-  taskId: string;
-  title: string;
-  project: string;
-  repo?: string;
-  tag: string;
-  deployed: boolean;
-  releaseUrl?: string;
-  changelogPath?: string;
-  changelog?: ParsedChangelog | null;
-}
-
 export interface ActiveWorktree {
   project: string;
   repo: string;
@@ -120,6 +76,15 @@ export interface ActiveWorktree {
 }
 
 export type HerdrAgentStatus = 'working' | 'blocked' | 'done' | 'idle' | 'unknown';
+
+export interface HerdrLiveSubagent {
+  name: string;
+  role?: string;
+  model?: string;
+  activity?: string;
+  elapsed?: string;
+  issueNumber?: number;
+}
 
 export interface HerdrLiveAgent {
   paneId: string;
@@ -134,4 +99,5 @@ export interface HerdrLiveAgent {
   focused: boolean;
   activeIssueNumbers?: number[];
   activeTaskIds?: string[];
+  subagents?: HerdrLiveSubagent[];
 }

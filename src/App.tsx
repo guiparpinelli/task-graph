@@ -9,18 +9,11 @@ import '@xyflow/react/dist/style.css';
 import { Activity, GitFork, RefreshCw, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  cancelAgentRun,
-  fetchAgentRuns,
   fetchHerdrAgents,
-  fetchReleasesSummary,
   fetchTasks,
   fetchWorktrees,
-  patchTaskStatus,
-  publishReleases,
   removeStaleWorktree,
-  sendAgentMessage,
   syncGitHub,
-  type ReleasesSummaryResponse,
 } from './api/tasksClient';
 import { InboxView } from './components/InboxView';
 import { NodeDrawer } from './components/NodeDrawer';
@@ -33,7 +26,7 @@ import {
   selectDependencyChainTasks,
   selectInboxBuckets,
 } from './domain/liveGraph';
-import type { ActiveWorktree, AgentRunInfo, HerdrLiveAgent, Task, TaskStatus } from './domain/types';
+import type { ActiveWorktree, HerdrLiveAgent, Task } from './domain/types';
 
 type GraphMode = 'live' | 'chains';
 
@@ -48,39 +41,24 @@ function MissionControl() {
   const [herdrAvailable, setHerdrAvailable] = useState(false);
   const [herdrAgents, setHerdrAgents] = useState<HerdrLiveAgent[]>([]);
   const [staleWorktrees, setStaleWorktrees] = useState<ActiveWorktree[]>([]);
-  const [agyAvailable, setAgyAvailable] = useState(false);
-  const [agentRuns, setAgentRuns] = useState<Record<string, AgentRunInfo>>({});
-  const [releases, setReleases] = useState<ReleasesSummaryResponse>({
-    pending: [],
-    deployed: [],
-    markdown: '',
-  });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadLiveSignals = useCallback(async () => {
-    const [herdrRes, wtRes, agentStatus] = await Promise.all([
+    const [herdrRes, wtRes] = await Promise.all([
       fetchHerdrAgents().catch(() => ({ available: false, agents: [] as HerdrLiveAgent[] })),
       fetchWorktrees().catch(() => ({ worktrees: [], staleWorktrees: [] as ActiveWorktree[] })),
-      fetchAgentRuns().catch(() => ({ agyAvailable: false, runs: {} })),
     ]);
     setHerdrAvailable(herdrRes.available);
     setHerdrAgents(herdrRes.agents);
     setStaleWorktrees(wtRes.staleWorktrees);
-    setAgyAvailable(agentStatus.agyAvailable);
-    setAgentRuns(agentStatus.runs);
   }, []);
 
   const loadAll = useCallback(async () => {
     try {
-      const [loadedTasks, relSummary] = await Promise.all([
-        fetchTasks(),
-        fetchReleasesSummary().catch(() => ({ pending: [], deployed: [], markdown: '' })),
-        loadLiveSignals(),
-      ]);
+      const [loadedTasks] = await Promise.all([fetchTasks(), loadLiveSignals()]);
       setTasks(loadedTasks);
-      setReleases(relSummary);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar estado');
@@ -96,11 +74,9 @@ function MissionControl() {
     if (import.meta.hot) {
       const onUpdate = () => void loadAll();
       import.meta.hot.on('tasks:updated', onUpdate);
-      import.meta.hot.on('agent:updated', onUpdate);
       return () => {
         clearInterval(timer);
         import.meta.hot?.off('tasks:updated', onUpdate);
-        import.meta.hot?.off('agent:updated', onUpdate);
       };
     }
 
@@ -112,11 +88,7 @@ function MissionControl() {
     try {
       const res = await syncGitHub();
       setTasks(res.tasks);
-      const [rel] = await Promise.all([
-        fetchReleasesSummary().catch(() => ({ pending: [], deployed: [], markdown: '' })),
-        loadLiveSignals(),
-      ]);
-      setReleases(rel);
+      await loadLiveSignals();
       setError(res.errors.length > 0 ? `Sync parcial: ${res.errors.join(' | ')}` : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha no GitHub Sync');
@@ -168,7 +140,7 @@ function MissionControl() {
         onTabChange={setActiveTab}
         workingCount={workingHerdrCount}
         blockedCount={blockedHerdrAgents.length}
-        inboxAlertCount={inbox.needsMe.length + blockedHerdrAgents.length + releases.pending.length}
+        inboxAlertCount={inbox.needsMe.length + blockedHerdrAgents.length}
         herdrConnected={herdrAvailable}
         syncing={syncing}
         onSync={() => void handleSync()}
@@ -298,22 +270,7 @@ function MissionControl() {
                 <NodeDrawer
                   task={selectedTask}
                   herdrAgent={selectedHerdrAgent}
-                  agentRun={agentRuns[selectedTask.id]}
-                  agyAvailable={agyAvailable}
                   onClose={() => setSelectedTaskId(null)}
-                  onSendAgent={async (id, msg) => {
-                    const res = await sendAgentMessage(id, { message: msg });
-                    setTasks(res.tasks);
-                    setAgentRuns((prev) => ({ ...prev, [id]: res.run }));
-                  }}
-                  onCancelAgent={async (id) => {
-                    await cancelAgentRun(id);
-                    await loadAll();
-                  }}
-                  onPatchStatus={async (id, status: TaskStatus, note) => {
-                    const res = await patchTaskStatus(id, status, note);
-                    setTasks(res.tasks);
-                  }}
                 />
               )}
             </div>
@@ -324,23 +281,8 @@ function MissionControl() {
               needsMe={inbox.needsMe}
               blockedHerdrAgents={blockedHerdrAgents}
               staleWorktrees={staleWorktrees}
-              pendingReleases={releases.pending}
               topNext={inbox.topNext}
-              agyAvailable={agyAvailable}
               onSelectTask={(id) => setSelectedTaskId(id)}
-              onStartAgent={async (id) => {
-                const res = await sendAgentMessage(id, {});
-                setTasks(res.tasks);
-                setAgentRuns((prev) => ({ ...prev, [id]: res.run }));
-                setActiveTab('graph');
-                setGraphMode('live');
-                setSelectedTaskId(id);
-              }}
-              onPublishRelease={async (relId) => {
-                await publishReleases([relId]);
-                const updated = await fetchReleasesSummary();
-                setReleases(updated);
-              }}
               onRemoveWorktree={async (wt, force) => {
                 try {
                   const res = await removeStaleWorktree({
@@ -360,22 +302,7 @@ function MissionControl() {
               <NodeDrawer
                 task={selectedTask}
                 herdrAgent={selectedHerdrAgent}
-                agentRun={agentRuns[selectedTask.id]}
-                agyAvailable={agyAvailable}
                 onClose={() => setSelectedTaskId(null)}
-                onSendAgent={async (id, msg) => {
-                  const res = await sendAgentMessage(id, { message: msg });
-                  setTasks(res.tasks);
-                  setAgentRuns((prev) => ({ ...prev, [id]: res.run }));
-                }}
-                onCancelAgent={async (id) => {
-                  await cancelAgentRun(id);
-                  await loadAll();
-                }}
-                onPatchStatus={async (id, status: TaskStatus, note) => {
-                  const res = await patchTaskStatus(id, status, note);
-                  setTasks(res.tasks);
-                }}
               />
             )}
           </div>

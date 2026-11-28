@@ -85,7 +85,7 @@ export function TopNav({
           className="sync-button"
           disabled={syncing}
           onClick={onSync}
-          title="Sincronizar GitHub Issues e Draft Releases"
+          title="Sincronizar GitHub Issues (read-only)"
         >
           <RefreshCw size={12} className={syncing ? 'spin' : undefined} aria-hidden="true" />
           <span>{syncing ? 'Sincronizando...' : 'GitHub Sync'}</span>

@@ -1,31 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
-import { AgentRunManager } from './agentRunner.ts';
-import {
-  fetchGitHubReleasesSummary,
-  publishGitHubDraftRelease,
-  readReposConfig,
-  resolveReposConfigPath,
-  setGitHubIssueStatus,
-  syncGitHubToTasksFile,
-} from './githubSync.ts';
-import {
-  ConflictError,
-  NotFoundError,
-  ValidationError,
-  createPipelineInFile,
-  readTasksFile,
-  updateTaskInFile,
-  type TaskPatch,
-} from './tasksStore.ts';
+import { resolveReposConfigPath, syncGitHubToTasksFile } from './githubSync.ts';
 import {
   classifyStaleWorktrees,
   fetchHerdrLiveAgents,
   focusHerdrAgent,
-  promptHerdrAgent,
   readHerdrAgentOutput,
 } from './herdrScanner.ts';
+import { ConflictError, NotFoundError, ValidationError, readTasksFile } from './tasksStore.ts';
 import { removeStaleWorktree, scanActiveWorktrees } from './worktreeScanner.ts';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -108,11 +91,11 @@ async function readJsonObjectBody(req: IncomingMessage): Promise<Record<string, 
   return parsed as Record<string, unknown>;
 }
 
-function decodeTaskIdParam(raw: string): string {
+function decodeParam(raw: string): string {
   try {
     return decodeURIComponent(raw);
   } catch {
-    throw new HttpError(400, 'Malformed task id encoding');
+    throw new HttpError(400, 'Malformed path parameter encoding');
   }
 }
 
@@ -142,17 +125,6 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
         server.ws.send({ type: 'custom', event: 'tasks:updated' });
       };
 
-      const broadcastAgentUpdated = () => {
-        server.ws.send({ type: 'custom', event: 'agent:updated' });
-        broadcastTasksUpdated();
-      };
-
-      const agentManager = new AgentRunManager({
-        tasksPath,
-        taskGraphRoot: server.config.root,
-        onUpdate: broadcastAgentUpdated,
-      });
-
       const notifyFileChanged = (changedPath: string) => {
         if (resolve(changedPath) !== tasksPath) return;
         if (debounceTimer) clearTimeout(debounceTimer);
@@ -167,7 +139,6 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
       server.watcher.on('add', notifyFileChanged);
       server.httpServer?.once('close', () => {
         if (debounceTimer) clearTimeout(debounceTimer);
-        agentManager.dispose();
       });
 
       server.middlewares.use(async (req, res, next) => {
@@ -197,7 +168,7 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
         if (herdrOutputMatch && req.method === 'GET') {
           try {
             assertLocalReadHeaders(req);
-            const paneId = decodeTaskIdParam(herdrOutputMatch[1]);
+            const paneId = decodeParam(herdrOutputMatch[1]);
             const output = await readHerdrAgentOutput(paneId, 60);
             sendJson(res, 200, { paneId, output });
           } catch (err) {
@@ -210,24 +181,9 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
         if (herdrFocusMatch && req.method === 'POST') {
           try {
             assertLocalMutationHeaders(req, false);
-            const paneId = decodeTaskIdParam(herdrFocusMatch[1]);
+            const paneId = decodeParam(herdrFocusMatch[1]);
             await focusHerdrAgent(paneId);
             sendJson(res, 200, { paneId, focused: true });
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        const herdrPromptMatch = url.match(/^\/api\/herdr\/agents\/([^/]+)\/prompt$/);
-        if (herdrPromptMatch && req.method === 'POST') {
-          try {
-            assertLocalMutationHeaders(req, true);
-            const paneId = decodeTaskIdParam(herdrPromptMatch[1]);
-            const body = await readJsonObjectBody(req);
-            const text = typeof body.text === 'string' ? body.text : '';
-            await promptHerdrAgent(paneId, text);
-            sendJson(res, 200, { paneId, sent: true });
           } catch (err) {
             sendError(res, err);
           }
@@ -281,130 +237,6 @@ export function tasksApiPlugin(tasksFileName = 'tasks.json'): Plugin {
             const result = await syncGitHubToTasksFile(tasksPath, reposConfigPath);
             broadcastTasksUpdated();
             sendJson(res, 200, result);
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        if (url === '/api/agent/runs' && req.method === 'GET') {
-          try {
-            assertLocalReadHeaders(req);
-            sendJson(res, 200, agentManager.getStatus());
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        if (url === '/api/releases/summary' && req.method === 'GET') {
-          try {
-            assertLocalReadHeaders(req);
-            const parsedUrl = new URL(req.url ?? url, 'http://localhost');
-            const project = parsedUrl.searchParams.get('project') || undefined;
-            sendJson(res, 200, await fetchGitHubReleasesSummary(reposConfigPath, project));
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        if (url === '/api/releases/deploy' && req.method === 'POST') {
-          try {
-            assertLocalMutationHeaders(req, true);
-            const body = await readJsonObjectBody(req);
-            if (!Array.isArray(body.taskIds) || body.taskIds.length === 0) {
-              throw new ValidationError('Invalid taskIds: must be a non-empty array of strings');
-            }
-            const repos = await readReposConfig(reposConfigPath);
-            const repoById = new Map(repos.map((r) => [r.id, r.repo]));
-            const updatedIds: string[] = [];
-            for (const rawId of body.taskIds as string[]) {
-              const sepIdx = rawId.indexOf('@');
-              if (sepIdx <= 0) throw new ValidationError(`Invalid release id "${rawId}"`);
-              const repoSlug = repoById.get(rawId.slice(0, sepIdx));
-              if (!repoSlug) throw new NotFoundError(`Repo not configured for "${rawId}"`);
-              await publishGitHubDraftRelease(repoSlug, rawId.slice(sepIdx + 1));
-              updatedIds.push(rawId);
-            }
-            sendJson(res, 200, { updatedIds });
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        const pipelineMatch = url.match(/^\/api\/tasks\/([^/]+)\/pipeline$/);
-        if (pipelineMatch && req.method === 'POST') {
-          try {
-            assertLocalMutationHeaders(req, true);
-            const taskId = decodeTaskIdParam(pipelineMatch[1]);
-            const body = await readJsonObjectBody(req);
-            const result = await createPipelineInFile(tasksPath, taskId, {
-              ui: body.ui as boolean | undefined,
-              stages: body.stages as string[] | undefined,
-              model: body.model as string | undefined,
-            });
-            sendJson(res, 201, result);
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        const agentMatch = url.match(/^\/api\/tasks\/([^/]+)\/agent$/);
-        if (agentMatch && req.method === 'POST') {
-          try {
-            assertLocalMutationHeaders(req, true);
-            const taskId = decodeTaskIdParam(agentMatch[1]);
-            const body = await readJsonObjectBody(req);
-            const result = await agentManager.sendMessage({
-              taskId,
-              message: typeof body.message === 'string' ? body.message : undefined,
-              startNew: typeof body.startNew === 'boolean' ? body.startNew : false,
-              model: typeof body.model === 'string' ? body.model : undefined,
-            });
-            sendJson(res, 202, result);
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        if (agentMatch && req.method === 'DELETE') {
-          try {
-            assertLocalMutationHeaders(req, false);
-            const taskId = decodeTaskIdParam(agentMatch[1]);
-            sendJson(res, 200, { taskId, cancelled: agentManager.cancelRun(taskId) });
-          } catch (err) {
-            sendError(res, err);
-          }
-          return;
-        }
-
-        const taskMatch = url.match(/^\/api\/tasks\/([^/]+)$/);
-        if (taskMatch && req.method === 'PATCH') {
-          try {
-            assertLocalMutationHeaders(req, true);
-            const taskId = decodeTaskIdParam(taskMatch[1]);
-            const body = (await readJsonObjectBody(req)) as unknown as TaskPatch;
-            const updated = await updateTaskInFile(tasksPath, taskId, body);
-            if (
-              updated.repo &&
-              updated.issueNumber &&
-              (updated.status === 'ready' ||
-                updated.status === 'in-progress' ||
-                updated.status === 'needs-me' ||
-                updated.status === 'waiting')
-            ) {
-              await setGitHubIssueStatus({
-                repo: updated.repo,
-                issueNumber: updated.issueNumber,
-                status: updated.status,
-              }).catch(() => {});
-            }
-            const all = await readTasksFile(tasksPath);
-            sendJson(res, 200, { task: updated, tasks: all.tasks });
           } catch (err) {
             sendError(res, err);
           }

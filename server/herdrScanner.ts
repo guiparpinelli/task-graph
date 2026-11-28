@@ -3,7 +3,12 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { ActiveWorktree, HerdrAgentStatus, HerdrLiveAgent } from '../src/domain/types.ts';
+import type {
+  ActiveWorktree,
+  HerdrAgentStatus,
+  HerdrLiveAgent,
+  HerdrLiveSubagent,
+} from '../src/domain/types.ts';
 import { ValidationError } from './tasksStore.ts';
 
 const execFileAsync = promisify(execFile);
@@ -201,6 +206,68 @@ export function parseActiveIssueRefs(
   };
 }
 
+const LIVE_SUBAGENT_RE =
+  /^[●•◉]\s+Agent\(([^):]+)(?::\s*([^)]+))?\)\s*(?:[·•]\s*(.+))?$/;
+const ELAPSED_SUFFIX_RE = /\s+[·•]\s*(\d+[smh](?:\s*\d+[smh])?)\s*$/;
+
+function toKebabModel(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+export function parseLiveSubagentsFromTerminal(output: string): HerdrLiveSubagent[] {
+  const lines = output
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const subagents: HerdrLiveSubagent[] = [];
+  for (const line of lines) {
+    const match = line.match(LIVE_SUBAGENT_RE);
+    if (!match) continue;
+    const name = match[1].trim();
+    const role = match[2]?.trim() || undefined;
+    let rest = match[3]?.trim() ?? '';
+
+    let elapsed: string | undefined;
+    const elapsedMatch = rest.match(ELAPSED_SUFFIX_RE);
+    if (elapsedMatch) {
+      elapsed = elapsedMatch[1].trim();
+      rest = rest.slice(0, elapsedMatch.index).trim();
+    }
+
+    let model: string | undefined;
+    let activity: string | undefined;
+    if (rest) {
+      const doubleSpaceIdx = rest.indexOf('  ');
+      if (doubleSpaceIdx > 0) {
+        model = toKebabModel(rest.slice(0, doubleSpaceIdx));
+        activity = rest.slice(doubleSpaceIdx).trim() || undefined;
+      } else {
+        model = toKebabModel(rest);
+      }
+    }
+
+    const issueMatch = (role ?? '').match(/#(\d{1,5})\b/);
+    const issueNumber = issueMatch ? Number(issueMatch[1]) : undefined;
+
+    subagents.push({
+      name,
+      ...(role ? { role } : {}),
+      ...(model ? { model } : {}),
+      ...(activity ? { activity } : {}),
+      ...(elapsed ? { elapsed } : {}),
+      ...(issueNumber ? { issueNumber } : {}),
+    });
+  }
+
+  return subagents;
+}
+
 export function parseModelFromTerminalFooter(output: string): string | undefined {
   const lines = output
     .replace(/\r\n/g, '\n')
@@ -217,10 +284,7 @@ export function parseModelFromTerminalFooter(output: string): string | undefined
     const modelName = match[1].trim();
     const effort = match[2]?.trim().toLowerCase();
     const raw = effort ? `${modelName}-${effort}` : modelName;
-    return raw
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '');
+    return toKebabModel(raw);
   }
   return undefined;
 }
@@ -252,11 +316,13 @@ export async function fetchHerdrLiveAgents(): Promise<{
             tabLabel: ag.tabLabel,
             workspaceLabel: ag.workspaceLabel,
           });
+          const subagents = parseLiveSubagentsFromTerminal(screenText);
           return {
             ...ag,
             ...(model ? { model } : {}),
             ...(refs.issueNumbers.length > 0 ? { activeIssueNumbers: refs.issueNumbers } : {}),
             ...(refs.taskIds.length > 0 ? { activeTaskIds: refs.taskIds } : {}),
+            ...(subagents.length > 0 ? { subagents } : {}),
           };
         } catch {
           const refs = parseActiveIssueRefs('', {
@@ -296,13 +362,4 @@ export async function focusHerdrAgent(paneId: string): Promise<void> {
   if (!bin) throw new Error('herdr binary not found');
   const safePane = assertValidPaneId(paneId);
   await execFileAsync(bin, ['agent', 'focus', safePane], { timeout: 4000 });
-}
-
-export async function promptHerdrAgent(paneId: string, text: string): Promise<void> {
-  const bin = resolveHerdrBinary();
-  if (!bin) throw new Error('herdr binary not found');
-  const safePane = assertValidPaneId(paneId);
-  const clean = text.trim();
-  if (!clean) throw new ValidationError('Prompt text cannot be empty');
-  await execFileAsync(bin, ['agent', 'prompt', safePane, clean], { timeout: 6000 });
 }

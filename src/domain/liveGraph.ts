@@ -192,7 +192,6 @@ export function composeLiveGraphTasks(
     : herdrAgents.filter((a) => a.status === 'working' || a.status === 'blocked');
   const herdrNodes = buildHerdrGraphTasks(herdrAgents, showIdleHerdr).map((node) => ({ ...node }));
   const liveExecution = selectLiveExecutionTasks(tasks);
-  if (liveExecution.length === 0) return herdrNodes;
 
   const herdrHeadByProject = new Map<string, Task>();
   for (const node of herdrNodes) {
@@ -214,17 +213,37 @@ export function composeLiveGraphTasks(
   }
 
   const existingHeadByProject = new Map<string, Task>();
+  const openTasksByProject = new Map<string, Task[]>();
   for (const task of tasks) {
+    const key = normalizeProjectKey(task.project || task.title);
     if (task.kind === 'head') {
-      const key = normalizeProjectKey(task.project || task.title);
       if (key && !existingHeadByProject.has(key)) {
         existingHeadByProject.set(key, task);
       }
+      continue;
+    }
+    if (
+      key &&
+      !isPipelineStage(task) &&
+      task.status !== 'done' &&
+      task.status !== 'rejected'
+    ) {
+      const list = openTasksByProject.get(key) ?? [];
+      list.push(task);
+      openTasksByProject.set(key, list);
     }
   }
 
+  const includedIds = new Set(liveExecution.map((t) => t.id));
+  const attachedByPaneId = new Map<string, Task[]>();
+  const recordPaneAttachment = (paneId: string, task: Task) => {
+    const list = attachedByPaneId.get(paneId) ?? [];
+    list.push(task);
+    attachedByPaneId.set(paneId, list);
+  };
+
   const fallbackHeadsByProject = new Map<string, Task>();
-  const attachedExecution = liveExecution.map((task) => {
+  const attachedExecution: Task[] = liveExecution.map((task) => {
     if (task.parentId) return task;
     const projectKey = normalizeProjectKey(task.project);
     if (!projectKey) return task;
@@ -233,7 +252,12 @@ export function composeLiveGraphTasks(
     if (herdrHead) {
       herdrHead.status = mergeHeadStatus(herdrHead.status, task.status);
       const matchedPane = findMatchingHerdrPane(herdrAgentsByProject.get(projectKey) ?? [], task);
-      return { ...task, parentId: matchedPane ? `herdr:${matchedPane.paneId}` : herdrHead.id };
+      if (matchedPane) {
+        const attached = { ...task, parentId: `herdr:${matchedPane.paneId}` };
+        recordPaneAttachment(matchedPane.paneId, attached);
+        return attached;
+      }
+      return { ...task, parentId: herdrHead.id };
     }
 
     let fallbackHead = fallbackHeadsByProject.get(projectKey);
@@ -260,7 +284,90 @@ export function composeLiveGraphTasks(
     return { ...task, parentId: fallbackHead.id };
   });
 
-  return [...herdrNodes, ...fallbackHeadsByProject.values(), ...attachedExecution];
+  // Read-only auto-attachment: if an active herdr pane references an open GitHub Issue (even with status 'ready'),
+  // pull that issue under the pane automatically so no manual CLI mutation is required.
+  for (const agent of visibleHerdrAgents) {
+    if (!isWorkingOrBlocked(agent)) continue;
+    const projectKey = normalizeProjectKey(agent.workspaceLabel);
+    if (!projectKey) continue;
+    const candidates = openTasksByProject.get(projectKey) ?? [];
+    if (candidates.length === 0) continue;
+
+    const primaryTaskId = agent.activeTaskIds?.[0]?.toLowerCase();
+    const primaryIssueNum =
+      agent.subagents?.find((s) => s.issueNumber !== undefined)?.issueNumber ??
+      agent.activeIssueNumbers?.[0];
+
+    const matchedTask =
+      (primaryTaskId
+        ? candidates.find((t) => t.id.toLowerCase() === primaryTaskId)
+        : undefined) ??
+      (primaryIssueNum !== undefined
+        ? candidates.find((t) => extractIssueNumber(t) === primaryIssueNum)
+        : undefined);
+
+    if (!matchedTask || includedIds.has(matchedTask.id)) continue;
+
+    const derivedStatus: TaskStatus = agent.status === 'blocked' ? 'needs-me' : 'in-progress';
+    const attached: Task = {
+      ...matchedTask,
+      status: derivedStatus,
+      parentId: `herdr:${agent.paneId}`,
+      model: matchedTask.model || agent.model,
+    };
+    includedIds.add(attached.id);
+    attachedExecution.push(attached);
+    recordPaneAttachment(agent.paneId, attached);
+
+    const herdrHead = herdrHeadByProject.get(projectKey);
+    if (herdrHead) {
+      herdrHead.status = mergeHeadStatus(herdrHead.status, derivedStatus);
+    }
+  }
+
+  // Emit live subagents parsed from herdr terminal panes as children of the active issue (or directly under the pane).
+  const subagentNodes: Task[] = [];
+  for (const agent of visibleHerdrAgents) {
+    if (!agent.subagents?.length) continue;
+    const paneTasks = attachedByPaneId.get(agent.paneId) ?? [];
+    for (let idx = 0; idx < agent.subagents.length; idx++) {
+      const sub = agent.subagents[idx];
+      const matchedIssue =
+        sub.issueNumber !== undefined
+          ? paneTasks.find((t) => extractIssueNumber(t) === sub.issueNumber)
+          : paneTasks.length === 1
+            ? paneTasks[0]
+            : undefined;
+      const parentId = matchedIssue ? matchedIssue.id : `herdr:${agent.paneId}`;
+      const title = sub.role ? `${sub.name} · ${sub.role}` : sub.name;
+      const description = [sub.activity, sub.elapsed].filter(Boolean).join(' · ');
+
+      subagentNodes.push({
+        id: `herdr-sub:${agent.paneId}:${idx}`,
+        title,
+        description,
+        status: 'in-progress',
+        parentId,
+        dependsOn: [],
+        kind: 'thread',
+        project: agent.workspaceLabel,
+        mode: 'subagent',
+        model: sub.model || agent.model,
+        notes: [
+          `Subagent: ${sub.name}`,
+          sub.role ? `Role: ${sub.role}` : undefined,
+          `Pane: ${agent.paneId}`,
+          sub.model ? `Model: ${sub.model}` : undefined,
+          sub.elapsed ? `Elapsed: ${sub.elapsed}` : undefined,
+          sub.activity ? `Activity: ${sub.activity}` : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      });
+    }
+  }
+
+  return [...herdrNodes, ...fallbackHeadsByProject.values(), ...attachedExecution, ...subagentNodes];
 }
 
 /**

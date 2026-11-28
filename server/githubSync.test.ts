@@ -4,16 +4,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Task } from '../src/domain/types.ts';
 import {
-  buildReleaseNotesBody,
   extractSummaryFromBody,
-  mapGitHubReleasesToSummary,
   mapRepoIssuesToTasks,
   mergeSyncedReposWithRuntime,
   parseDependsOn,
-  parseReleaseChangelog,
   resolveStatusFromIssue,
   type GhIssueRaw,
-  type GhReleaseRaw,
   type RepoConfig,
 } from './githubSync.ts';
 
@@ -213,58 +209,6 @@ describe('githubSync pure mapping', () => {
     expect(byId.get('web-app-326')?.model).toBe('gemini-4-neon');
     expect(byId.get('web-app-326.plan')?.status).toBe('done');
     expect(byId.get('local-ad-hoc')?.title).toBe('Local note');
-  });
-
-  it('parses ADHD-friendly GitHub release notes and separates drafts (pending) from published (deployed)', () => {
-    const body = buildReleaseNotesBody({
-      tag: 'v1.6.0',
-      title: 'Compact filters',
-      changes: ['Collapse filter wall', 'Add summary strip'],
-      risk: 'nenhum',
-      testStep: 'Open /finance/entries on 390px',
-      rollback: 'Redeploy v1.5.10',
-    });
-
-    const parsed = parseReleaseChangelog(body, 'v1.6.0', 'Compact filters');
-    expect(parsed.changes).toEqual(['Collapse filter wall', 'Add summary strip']);
-    expect(parsed.risk).toBe('nenhum');
-    expect(parsed.testStep).toBe('Open /finance/entries on 390px');
-    expect(parsed.rollback).toBe('Redeploy v1.5.10');
-
-    const repo: RepoConfig = {
-      id: 'web-app',
-      repo: 'acme/web-app',
-      title: 'web-app',
-    };
-    const releases: GhReleaseRaw[] = [
-      {
-        tagName: 'v1.6.0',
-        name: 'v1.6.0 — Compact filters',
-        isDraft: true,
-        isPrerelease: false,
-        publishedAt: null,
-        url: 'https://github.com/acme/web-app/releases/tag/v1.6.0',
-        body,
-      },
-      {
-        tagName: 'v1.5.10',
-        name: 'v1.5.10',
-        isDraft: false,
-        isPrerelease: false,
-        publishedAt: '2026-11-28T15:56:00Z',
-        url: 'https://github.com/acme/web-app/releases/tag/v1.5.10',
-        body: 'Published notes',
-      },
-    ];
-
-    const summary = mapGitHubReleasesToSummary([{ repo, releases }]);
-    expect(summary.pending).toHaveLength(1);
-    expect(summary.pending[0]?.tag).toBe('v1.6.0');
-    expect(summary.pending[0]?.deployed).toBe(false);
-    expect(summary.deployed).toHaveLength(1);
-    expect(summary.deployed[0]?.tag).toBe('v1.5.10');
-    expect(summary.deployed[0]?.deployed).toBe(true);
-    expect(summary.markdown).toContain('v1.6.0');
   });
 
   it('rejects empty repos config gracefully', async () => {
